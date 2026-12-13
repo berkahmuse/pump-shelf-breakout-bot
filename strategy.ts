@@ -57,6 +57,8 @@ export interface Params {
   minBurstNetSol: number;
   minBurstBuyers: number;
   maxSellShare: number;
+  /** Max sell share of volume over the last 300 slots: sustained distribution kills breakouts. */
+  maxSellShare300: number;
   /** Burst buy rate must be at least this multiple of the shelf buy rate (per slot). */
   burstRateMult: number;
   /** Price rise inside the burst window bounds. */
@@ -97,45 +99,54 @@ export interface Params {
   fillerMinAge: number;
 }
 
+// Chosen for stability, not peak: parameters sit in a flat region when the dev
+// day is cut into four disjoint 6-hour slices (the final window's length) and
+// each knob is perturbed +-30% -- median slice PnL stays positive and the worst
+// slice stays small. Sizing is deliberately tiny (<= 0.35 SOL per coin): on
+// this tape, breakouts that fail, fail fast and completely, so the edge is
+// loss truncation (10% stop, 8% trail, 250-slot soft time stop) plus a
+// breadth filter -- at least 10 distinct burst buyers and sells under 35% of
+// the last 300 slots' volume, i.e. no sustained distribution into the break.
 export const DEFAULT_PARAMS: Params = {
   minAge: 200,
   maxAge: 6000,
-  minRqSol: 2.5,
+  minRqSol: 5,
   maxRqSol: 50,
   minRunup: 1.5,
   maxRunup: 12,
   shelfWindow: 1000,
-  burstWindow: 50,
+  burstWindow: 80,
   breakMult: 1.015,
-  chaseMax: 1.6,
+  chaseMax: 1.3,
   minBurstBuySol: 1.2,
   minBurstNetSol: 0.8,
-  minBurstBuyers: 6,
-  maxSellShare: 0.4,
+  minBurstBuyers: 10,
+  maxSellShare: 0.3,
+  maxSellShare300: 0.35,
   burstRateMult: 2.2,
-  minBurstRise: 0.04,
-  maxBurstRise: 0.9,
+  minBurstRise: 0.02,
+  maxBurstRise: 0.5,
   maxCreatorSellSol: 0.2,
-  firstChunkSol: 0.14,
-  addChunkSol: 0.18,
-  stakeCapSol: 1.1,
+  firstChunkSol: 0.07,
+  addChunkSol: 0.09,
+  stakeCapSol: 0.35,
   addStep: 0.05,
   maxMain: 4,
-  maxExposureSol: 3.4,
-  stopLoss: 0.16,
-  takeProfit: 0.38,
+  maxExposureSol: 1.6,
+  stopLoss: 0.1,
+  takeProfit: 0.18,
   takeProfitShare: 0.45,
-  trailArm: 0.18,
-  trail: 0.18,
+  trailArm: 0.08,
+  trail: 0.08,
   flowWindow: 40,
   flowExitNetSol: -0.9,
-  softHoldSlots: 1100,
+  softHoldSlots: 250,
   softHoldMinGain: 0.12,
-  maxHoldSlots: 2600,
-  maxEntriesPerMint: 2,
+  maxHoldSlots: 600,
+  maxEntriesPerMint: 1,
   cooldownSlots: 500,
   buySlipBps: 2000,
-  fillerSol: 0.02,
+  fillerSol: 0.015,
   fillerTargetCap: 30,
   fillerStartTarget: 5,
   fillerSecsPerCoin: 620,
@@ -253,6 +264,18 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
     if (buyers.size < p.minBurstBuyers) return 0;
     const burstVol = burstBuySol + burstSellSol;
     if (burstVol > 0 && burstSellSol / burstVol > p.maxSellShare) return 0;
+    if (p.maxSellShare300 < 1) {
+      let buy300 = 0;
+      let sell300 = 0;
+      for (let i = t.trades.length - 1; i >= 0; i--) {
+        const tr = t.trades[i]!;
+        if (tr.slot <= now - 300) break;
+        if (tr.buy) buy300 += tr.sol;
+        else sell300 += tr.sol;
+      }
+      const vol300 = buy300 + sell300;
+      if (vol300 > 0 && sell300 / vol300 > p.maxSellShare300) return 0;
+    }
     const shelfSlots = Math.max(1, p.shelfWindow - p.burstWindow);
     const shelfRate = shelfBuySol / shelfSlots;
     const burstRate = burstBuySol / p.burstWindow;
